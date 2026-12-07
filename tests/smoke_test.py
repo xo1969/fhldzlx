@@ -185,6 +185,39 @@ def test_layout():
     print("  layout ok:", len(res["lines"]), "lines")
 
 
+def test_text_library():
+    import tempfile
+    from pathlib import Path as _Path
+    from app.library import TextLibrary
+    folder = _Path(tempfile.mkdtemp(prefix="flw_lib_"))
+    lib = TextLibrary(folder)
+    raw = "第一段内容。" * 40
+    entry = lib.add("测试文本.txt", raw, "utf-8", "x.txt")
+    assert entry and entry["chars"] == len(raw), entry
+    items = lib.list()
+    assert len(items) == 1 and items[0]["id"] == entry["id"]
+    assert lib.load_text(entry["id"]) == raw
+    lib.set_progress(entry["id"], 120)
+    assert lib.get(entry["id"])["offset"] == 120
+    assert lib.progress(entry["id"])["offset"] == 120
+    lib.remove(entry["id"])
+    assert not lib.list()
+    print("  text library ok")
+
+
+def test_build_page():
+    raw = ("这是第一段，用来测试分页和排版。" * 60) + "\n\n" + ("第二段也有一点内容。" * 40)
+    first = content.build_page(raw, "分页测试", "t1", 0)
+    assert first and first["page_start"] == 0, first
+    assert 0 < first["page_end"] < len(raw), (first["page_end"], len(raw))
+    assert first["source_total"] == len(raw)
+    assert first["lines"] and all(x for x in first["lines"])
+    second = content.build_page(raw, "分页测试", "t1", first["page_end"])
+    assert second["page_start"] == first["page_end"] and second["page_start"] > 0
+    assert content.build_page("", "空", "t2", 0) is None
+    print("  build page ok:", first["page_end"], "/", len(raw))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

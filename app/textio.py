@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 ENCODINGS = ("utf-8-sig", "utf-8", "gb18030", "gbk", "big5", "utf-16")
-MAX_CHARS = 200_000
+MAX_CHARS = 20_000_000
 
 
 class TextFileError(Exception):

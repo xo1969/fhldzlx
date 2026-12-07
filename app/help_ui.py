@@ -26,7 +26,8 @@ TIPS = [
     "每个练习都按第一下击键开始计时，暂停时计时也会暂停。",
     "背景音乐可以用底部「播放列表」添加单曲或整个文件夹，会自动记住。",
     "设置页还能换练习字体、光标样式（竖线 / 方框 / 下划线），以及光标平滑移动。",
-    "课程区右上角可「导入 TXT」，或用「AI 出题」现场生成练习文。",
+    "课程区右上角可「导入 TXT」或「AI 出题」；导入的长文会存进「我的文本」。",
+    "长文按页练习，每页结束可「继续下一页」，中途退出会记住进度。",
     "中途离开会自动存进度，回首页点「继续练习」接着打。",
 ]
 
@@ -80,7 +81,7 @@ class HelpDialog(tk.Toplevel):
         box = body.body
 
         W.label(box, "怎么练", size=12, bold=True, color=T.ORANGE, bg=T.BG).pack(
-            anchor="w", padx=T.px(6), pady=(T.px(4), T.px(6)))
+            anchor="w", padx=T.px(6), pady=(T.px(2), T.px(4)))
         for tip in TIPS:
             row = tk.Frame(box, bg=T.BG)
             row.pack(fill="x", padx=T.px(6), pady=T.px(2))
@@ -89,14 +90,14 @@ class HelpDialog(tk.Toplevel):
                 side="left", fill="x", padx=(T.px(4), 0))
 
         W.label(box, "快捷键", size=12, bold=True, color=T.ORANGE, bg=T.BG).pack(
-            anchor="w", padx=T.px(6), pady=(T.px(14), T.px(6)))
+            anchor="w", padx=T.px(6), pady=(T.px(10), T.px(4)))
         table = tk.Frame(box, bg=T.CARD)
         table.pack(fill="x", padx=T.px(6))
         for i, (key, desc) in enumerate(SHORTCUTS):
             if i:
                 W.divider(table).pack(fill="x", padx=T.px(12))
             row = tk.Frame(table, bg=T.CARD)
-            row.pack(fill="x", padx=T.px(14), pady=T.px(7))
+            row.pack(fill="x", padx=T.px(14), pady=T.px(5))
             W.Pill(row, key, fg=T.ORANGE, fill=T.PANEL_2, size=8).pack(side="left")
             W.label(row, desc, size=9, color=T.TEXT_SOFT, bg=T.CARD).pack(
                 side="left", padx=T.px(12))

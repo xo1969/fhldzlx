@@ -450,6 +450,68 @@ def build_custom(raw: str, title: str = "自定义文本") -> dict | None:
             "text": text[:2000], "total": len(text[:2000])}
 
 
+
+PAGE_CHARS_CN = 900
+PAGE_CHARS_EN = 2600
+
+
+def _page_slice(raw: str, offset: int, page_chars: int) -> tuple[str, int, int]:
+    """从 raw 里取一页，尽量在段落/句子边界处断开。"""
+    raw = raw or ""
+    offset = max(0, min(len(raw), int(offset)))
+    end = min(len(raw), offset + max(200, int(page_chars)))
+    if end < len(raw):
+        cut = raw.find("\n\n", end, min(len(raw), end + 400))
+        if cut != -1:
+            end = cut + 2
+        else:
+            cut = raw.find("\n", end, min(len(raw), end + 200))
+            if cut != -1:
+                end = cut + 1
+            else:
+                for i in range(end, min(len(raw), end + 160)):
+                    if raw[i] in "。！？!?；;":
+                        end = i + 1
+                        break
+    return raw[offset:end], offset, end
+
+
+def build_page(raw: str, title: str = "我的文本", text_id: str = "", offset: int = 0,
+               page_chars: int | None = None) -> dict | None:
+    """从一篇长文本里取一页做练习（导入 TXT 用，支持超长文本分页）。"""
+    raw = (raw or "").strip("\n")
+    if not raw.strip():
+        return None
+    page = int(page_chars or 0)
+    if page <= 0:
+        probe = raw[max(0, offset): max(0, offset) + 200]
+        page = PAGE_CHARS_CN if is_chinese(probe) else PAGE_CHARS_EN
+    chunk, start, end = _page_slice(raw, offset, page)
+    chunk = chunk.strip("\n")
+    if not chunk.strip():
+        return None
+    base = {"title": title, "lesson_id": "custom", "text_id": text_id,
+            "page_start": start, "page_end": end, "source_total": len(raw)}
+    if is_chinese(chunk):
+        block = layout_article_limited(chunk, max_len=28, limit_chars=len(chunk) + 16,
+                                       indent=True)
+        lines = block["lines"][:80]
+        if not lines:
+            return None
+        base.update({"engine": "cn", "mode": "cn", "lines": lines,
+                     "gaps": [g for g in block["gaps"] if 0 <= g < len(lines) - 1],
+                     "indents": [x for x in block["indents"] if 0 <= x < len(lines)],
+                     "raw_text": chunk[:4000],
+                     "total": sum(len(ln) for ln in lines)})
+        return base
+    text = split_english_lines(chunk)
+    if not text:
+        return None
+    text = text[:160]
+    base.update({"engine": "en", "mode": "en", "text": text, "total": len(text)})
+    return base
+
+
 def corpus_stats() -> dict:
     """语料统计，用于设置页「关于」。"""
     def count(name: str) -> int:

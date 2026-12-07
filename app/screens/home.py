@@ -250,8 +250,8 @@ class HomeScreen(BaseScreen):
         self.tabs.pack(side="left", padx=T.px(16))
         self.section_hint = W.label(head, "", size=9, color=T.DIM, bg=T.BG)
         self.section_hint.pack(side="right", padx=T.px(12))
-        W.Button(head, "自定义文本", command=self._custom, kind="ghost", size="sm",
-                 icon="✎", bg=T.BG).pack(side="right")
+        W.Button(head, "我的文本", command=self._open_library, kind="ghost", size="sm",
+                 icon="▦", bg=T.BG).pack(side="right")
         W.Button(head, "导入 TXT", command=self._import_txt, kind="ghost", size="sm",
                  icon="▤", bg=T.BG).pack(side="right", padx=(0, T.px(8)))
         W.Button(head, "AI 出题", command=self._ai_generate, kind="ghost", size="sm",
@@ -322,12 +322,20 @@ class HomeScreen(BaseScreen):
         except textio.TextFileError as exc:
             messagebox.showerror("导入失败", str(exc), parent=self)
             return
-        plan = C.build_custom(text, textio.title_for(path))
+        title = textio.title_for(path)
+        entry = self.app.library.add(title, text, encoding, path)
+        if not entry:
+            messagebox.showwarning("导入失败", "这个文件里没有可用的文字内容。", parent=self)
+            return
+        plan = C.build_page(text, entry["title"], entry["id"], 0)
         if not plan:
             messagebox.showwarning("导入失败", "这个文件里没有可用的文字内容。", parent=self)
             return
         self.app.start_practice(plan=plan)
-        self.app.toast(f"已导入 {textio.title_for(path)}（{encoding}，{plan['total']} 字）")
+        self.app.toast(f"已存入「我的文本」· {entry['title']}（{encoding}，共 {entry['chars']} 字）")
+
+    def _open_library(self) -> None:
+        TextLibraryDialog(self, self.app)
 
     def _ai_generate(self) -> None:
         from ..ai_ui import AIDialog
@@ -526,3 +534,130 @@ class CustomTextDialog(tk.Toplevel):
             return
         self.destroy()
         self.app.start_practice(plan=plan)
+
+class TextLibraryDialog(tk.Toplevel):
+    """「我的文本」：已导入 TXT 的列表、进度与续练入口。"""
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.overrideredirect(True)
+        self.configure(bg=T.BG)
+        self.geometry(f"{T.px(640)}x{T.px(560)}")
+        self._build()
+        self._refresh()
+        self._center(master)
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+        self.bind("<Escape>", lambda e: self.close())
+
+    def _center(self, master):
+        self.update_idletasks()
+        top = master.winfo_toplevel()
+        x = top.winfo_rootx() + (top.winfo_width() - self.winfo_width()) // 2
+        y = top.winfo_rooty() + (top.winfo_height() - self.winfo_height()) // 2
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    def _build(self):
+        tk.Frame(self, bg=T.ORANGE, height=T.px(3)).pack(fill="x")
+        head = tk.Frame(self, bg=T.BG)
+        head.pack(fill="x", padx=T.px(22), pady=(T.px(14), T.px(2)))
+        W.label(head, "我的文本", size=16, bold=True, color=T.TEXT, bg=T.BG).pack(side="left")
+        self.count = W.label(head, "", size=9, color=T.DIM, bg=T.BG)
+        self.count.pack(side="left", padx=T.px(12))
+        W.Button(head, "关闭", command=self.close, kind="ghost", size="sm",
+                 bg=T.BG).pack(side="right")
+        W.label(self, "导入过的 TXT 都在这里；点「继续」从上次的位置往下练。",
+                size=9, color=T.MUTED, bg=T.BG).pack(anchor="w", padx=T.px(22))
+
+        foot = tk.Frame(self, bg=T.BG)
+        foot.pack(side="bottom", fill="x", padx=T.px(22), pady=(0, T.px(16)))
+        W.Button(foot, "继续导入 TXT", command=self._import, kind="ghost", size="sm",
+                 icon="▤", bg=T.BG).pack(side="left")
+        W.Button(foot, "开始练习", command=self._practice_last, kind="primary", size="md",
+                 icon="▶", bg=T.BG).pack(side="right")
+
+        self.scroll = W.ScrollFrame(self, bg=T.BG)
+        self.scroll.pack(fill="both", expand=True, padx=T.px(22), pady=T.px(10))
+
+    def _refresh(self):
+        W.clear(self.scroll.body)
+        self.entries = self.app.library.list()
+        self.count.configure(text=f"共 {len(self.entries)} 篇" if self.entries else "")
+        if not self.entries:
+            box = tk.Frame(self.scroll.body, bg=T.BG)
+            box.pack(fill="both", expand=True, pady=T.px(40))
+            W.label(box, "还没有导入过 TXT", size=12, color=T.MUTED, bg=T.BG).pack(anchor="center")
+            W.label(box, "点下方「继续导入 TXT」，或从课程区导入一篇文档。",
+                    size=9, color=T.DIM, bg=T.BG).pack(anchor="center", pady=(T.px(6), 0))
+            return
+        for entry in self.entries:
+            self._row(entry)
+        self.scroll.attach()
+
+    def _row(self, entry):
+        card = W.Card(self.scroll.body, bg=T.CARD, border=T.BORDER, pad=T.px(12))
+        card.pack(fill="x", pady=(0, T.px(8)))
+        body = card.body
+        top = tk.Frame(body, bg=T.CARD)
+        top.pack(fill="x")
+        W.label(top, entry.get("title") or entry["id"], size=11, bold=True,
+                color=T.TEXT, bg=T.CARD).pack(side="left")
+        chars = int(entry.get("chars") or 0)
+        offset = int(entry.get("offset") or 0)
+        ratio = min(1.0, offset / chars) if chars else 0
+        sub = f"{chars} 字 · 已练 {round(ratio * 100)}%"
+        if ratio >= 1:
+            sub += " · 已完成"
+        W.label(top, sub, size=8, color=T.DIM, bg=T.CARD).pack(side="left", padx=T.px(10))
+        W.Button(top, "删除", command=lambda e=entry: self._remove(e), kind="ghost",
+                 size="xs", bg=T.CARD).pack(side="right")
+        W.Button(top, "从头", command=lambda e=entry: self._play(e, 0), kind="soft",
+                 size="xs", bg=T.CARD).pack(side="right", padx=(0, T.px(6)))
+        W.Button(top, "继续", command=lambda e=entry: self._play(e, offset),
+                 kind="primary", size="xs", bg=T.CARD).pack(side="right", padx=(0, T.px(6)))
+
+    def _play(self, entry, offset):
+        chars = int(entry.get("chars") or 0)
+        if offset >= chars:
+            offset = 0
+        raw = self.app.library.load_text(entry["id"])
+        if not raw:
+            messagebox.showwarning("打开失败", "这个文本文件不见了。", parent=self)
+            return
+        plan = C.build_page(raw, entry.get("title") or "我的文本", entry["id"], offset)
+        if not plan:
+            messagebox.showwarning("打开失败", "这个文件里没有可用的文字。", parent=self)
+            return
+        self.close()
+        self.app.start_practice(plan=plan)
+
+    def _remove(self, entry):
+        if not messagebox.askyesno("删除文本",
+                                   f"确定从「我的文本」里删除「{entry.get('title') or entry['id']}」吗？",
+                                   parent=self):
+            return
+        self.app.library.remove(entry["id"])
+        self._refresh()
+        self.app.toast("已删除")
+
+    def _import(self):
+        self.close()
+        self.master._import_txt()
+
+    def _practice_last(self):
+        if not self.entries:
+            messagebox.showinfo("还没有文本", "先从课程区导入一篇 TXT 吧。", parent=self)
+            return
+        entry = self.entries[0]
+        offset = int(entry.get("offset") or 0)
+        if offset >= int(entry.get("chars") or 0):
+            offset = 0
+        self._play(entry, offset)
+
+    def close(self):
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()

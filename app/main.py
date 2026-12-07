@@ -11,6 +11,7 @@ from . import content as C
 from . import theme as T
 from . import widgets as W
 from .db import History
+from .library import TextLibrary
 from .music_ui import MusicBar
 from .screens.home import HomeScreen
 from .screens.practice import PracticeScreen
@@ -101,6 +102,7 @@ class App:
         T.init(root, float(self.settings.get("ui_scale", 1.0)))
         T.setup_ttk(root)
         self.history = History(CFG.user_dir() / "history.db")
+        self.library = TextLibrary()
         self.resume = ResumeStore()
         self.sounds = audio.SoundBank(float(self.settings.get("sound_volume", 0.45)))
         self.player = audio.MusicPlayer(self.settings, on_change=self._on_music_change)

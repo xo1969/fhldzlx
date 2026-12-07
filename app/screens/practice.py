@@ -418,8 +418,9 @@ class PracticeScreen(BaseScreen):
 
         btns = tk.Frame(body, bg=T.PANEL)
         btns.pack(fill="x", pady=(T.px(20), 0))
-        W.Button(btns, "再来一局", command=self.restart, kind="primary", size="md",
-                 icon="↻", bg=T.PANEL).pack(side="left")
+        self.btn_retry = W.Button(btns, "再来一局", command=self._retry, kind="primary",
+                                  size="md", icon="↻", bg=T.PANEL)
+        self.btn_retry.pack(side="left")
         W.Button(btns, "换一课", command=self._back, kind="soft", size="md",
                  bg=T.PANEL).pack(side="left", padx=T.px(8))
         W.Button(btns, "查看统计", command=lambda: self.app.show("stats"), kind="ghost",
@@ -443,6 +444,8 @@ class PracticeScreen(BaseScreen):
         self._guard = False
         self._dirty = False
         self._last_save_at = time.monotonic()
+        self._next_plan = None
+        self._page_offset = int(plan.get("page_start") or 0) if plan.get("text_id") else 0
         self.overlay.place_forget()
         strict = bool(self.app.settings.get("strict_mode", True))
         cn = self.mode == "cn"
@@ -831,15 +834,16 @@ class PracticeScreen(BaseScreen):
         self.box_keys.set(str(s.keystrokes), "次")
         self.box_progress.set(f"{s.progress * 100:.0f}", "%")
         self.progress.set(s.progress)
+        suffix = f" · {self._page_offset} 字起" if getattr(self, "_page_offset", 0) else ""
         if cn:
             self.line_label.configure(
-                text=f"第 {min(s.line_index + 1, len(s.lines))} / {len(s.lines)} 行")
+                text=f"第 {min(s.line_index + 1, len(s.lines))} / {len(s.lines)} 行{suffix}")
             line = s.line_text
             matched = s.matched
             self.cn_matched.configure(text=f"{matched}/{len(line)}" if line else "")
         else:
             total = len(s.text)
-            self.line_label.configure(text=f"本局共 {total} 字")
+            self.line_label.configure(text=f"本局共 {total} 字{suffix}")
 
     def _start_tick(self) -> None:
         self._stop_tick()
@@ -887,6 +891,39 @@ class PracticeScreen(BaseScreen):
             return
         self._finish(manual=True)
 
+    def _retry(self) -> None:
+        if self._next_plan:
+            nxt, self._next_plan = self._next_plan, None
+            self.load_plan(nxt)
+        else:
+            self.restart()
+
+    def _save_page_progress(self) -> dict | None:
+        """分页导入的文本：记录下一页起点，并把下一页挂到「继续练习」。"""
+        plan = self.plan or {}
+        text_id = plan.get("text_id")
+        if not text_id:
+            return None
+        end = int(plan.get("page_end") or 0)
+        total = int(plan.get("source_total") or 0)
+        try:
+            self.app.library.set_progress(str(text_id), end)
+        except Exception:
+            pass
+        if end <= 0 or end >= total:
+            return None
+        raw = self.app.library.load_text(str(text_id))
+        if not raw:
+            return None
+        nxt = C.build_page(raw, plan.get("title") or "我的文本", str(text_id), end)
+        if not nxt:
+            return None
+        try:
+            self.app.resume.save(nxt, {})
+        except Exception:
+            pass
+        return nxt
+
     def restart(self) -> None:
         if not self.plan:
             self.app.show("home")
@@ -924,6 +961,7 @@ class PracticeScreen(BaseScreen):
         cpm = s.cpm
         acc = s.accuracy
         grade, grade_label = E.grade_for("cn" if cn else "en", cpm)
+        self._next_plan = self._save_page_progress()
         prev_best = self.app.history.best(mode, "cpm")
         if self.app.settings.get("sound_enabled", True):
             self.app.sounds.play("finish")
@@ -988,5 +1026,8 @@ class PracticeScreen(BaseScreen):
         self.ov_stats["time"].configure(text=E.format_clock(record["seconds"]))
         self.ov_stats["chars"].configure(text=str(record["chars"]))
         self.ov_stats["keys"].configure(text=str(record["keystrokes"]))
+        if getattr(self, "btn_retry", None) is not None:
+            nxt = getattr(self, "_next_plan", None)
+            self.btn_retry.configure_text("继续下一页" if nxt else "再来一局")
         self.overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         self.overlay.lift()
