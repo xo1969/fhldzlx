@@ -2,15 +2,32 @@
 from __future__ import annotations
 
 import math
+import time
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 from .. import content as C
+from .. import textio
 from .. import theme as T
 from .. import widgets as W
 from .base import BaseScreen
 
 HERO_BG = "#141b33"
+
+
+def _ago(ts) -> str:
+    """把时间戳转成「刚刚 / n 分钟前 / n 小时前 / n 天前」。"""
+    try:
+        delta = max(0.0, time.time() - float(ts))
+    except (TypeError, ValueError):
+        return "上次"
+    if delta < 60:
+        return "刚刚"
+    if delta < 3600:
+        return f"{int(delta // 60)} 分钟前"
+    if delta < 86400:
+        return f"{int(delta // 3600)} 小时前"
+    return f"{int(delta // 86400)} 天前"
 
 
 class HomeScreen(BaseScreen):
@@ -25,6 +42,7 @@ class HomeScreen(BaseScreen):
         self.scroll.pack(fill="both", expand=True)
         self.body = self.scroll.body
         self._build_hero()
+        self._build_resume()
         self._build_stats()
         self._build_lessons()
         self.scroll.attach()
@@ -138,10 +156,60 @@ class HomeScreen(BaseScreen):
                       cx + T.px(18), cy + T.px(62), cx + T.px(70), cy + T.px(86),
                       fill=T.mix(HERO_BG, T.RED, 0.55), width=T.px(3), smooth=True)
 
+    # ------------------------------------------------------------ 断点续打
+    def _build_resume(self) -> None:
+        self.resume_wrap = tk.Frame(self.body, bg=T.BG)
+        card = W.Card(self.resume_wrap, bg=T.CARD, border=T.BORDER_HI, pad=T.px(14))
+        card.pack(fill="x")
+        body = card.body
+        tk.Frame(body, bg=T.ORANGE, width=T.px(3)).pack(side="left", fill="y",
+                                                        padx=(0, T.px(12)))
+        text_box = tk.Frame(body, bg=T.CARD)
+        text_box.pack(side="left", fill="x", expand=True)
+        self.resume_title = W.label(text_box, "上次没打完", size=11, bold=True,
+                                    color=T.TEXT, bg=T.CARD)
+        self.resume_title.pack(anchor="w")
+        self.resume_desc = W.label(text_box, "", size=8, color=T.DIM, bg=T.CARD)
+        self.resume_desc.pack(anchor="w")
+        W.Button(body, "放弃", command=self._resume_discard, kind="ghost", size="sm",
+                 bg=T.CARD).pack(side="right", padx=(T.px(8), 0))
+        W.Button(body, "继续练习", command=self._resume_continue, kind="primary",
+                 size="sm", icon="▶", bg=T.CARD).pack(side="right")
+        self.resume_card = card
+
+    def _resume_continue(self) -> None:
+        self.app.resume_practice()
+
+    def _resume_discard(self) -> None:
+        if messagebox.askyesno("放弃进度", "确定放弃上次没打完的练习吗？", parent=self):
+            self.app.resume.clear()
+            self.refresh()
+            self.app.toast("已丢弃上次的进度")
+
+    def _refresh_resume(self) -> None:
+        payload = self.app.resume.load()
+        if not payload:
+            if self.resume_wrap.winfo_ismapped():
+                self.resume_wrap.pack_forget()
+            return
+        progress = payload.get("progress") or {}
+        plan = payload.get("plan") or {}
+        ratio = float(progress.get("ratio", 0.0) or 0.0) * 100
+        done = int(progress.get("done", 0) or 0)
+        total = int(progress.get("total", 0) or 0)
+        when = _ago(payload.get("saved_at"))
+        self.resume_title.configure(text=f"上次没打完 · {plan.get('title', '练习')}")
+        self.resume_desc.configure(
+            text=f"完成 {ratio:.0f}% · {when} · 已打 {done}/{total} 字")
+        if not self.resume_wrap.winfo_ismapped():
+            self.resume_wrap.pack(fill="x", padx=T.px(26), pady=(0, T.px(12)),
+                                  before=self.stats_row)
+
     # ------------------------------------------------------------ 数据概览
     def _build_stats(self) -> None:
         row = tk.Frame(self.body, bg=T.BG)
         row.pack(fill="x", padx=T.px(26))
+        self.stats_row = row
         self.stat_values: dict[str, tk.Label] = {}
         self.stat_subs: dict[str, tk.Label] = {}
         specs = [
@@ -180,10 +248,14 @@ class HomeScreen(BaseScreen):
                                 value=self.category, command=self._set_category, bg=T.BG,
                                 height=34, size=10)
         self.tabs.pack(side="left", padx=T.px(16))
-        W.Button(head, "自定义文本", command=self._custom, kind="ghost", size="sm",
-                 icon="✎", bg=T.BG).pack(side="right")
         self.section_hint = W.label(head, "", size=9, color=T.DIM, bg=T.BG)
         self.section_hint.pack(side="right", padx=T.px(12))
+        W.Button(head, "自定义文本", command=self._custom, kind="ghost", size="sm",
+                 icon="✎", bg=T.BG).pack(side="right")
+        W.Button(head, "导入 TXT", command=self._import_txt, kind="ghost", size="sm",
+                 icon="▤", bg=T.BG).pack(side="right", padx=(0, T.px(8)))
+        W.Button(head, "AI 出题", command=self._ai_generate, kind="ghost", size="sm",
+                 icon="✦", bg=T.BG).pack(side="right", padx=(0, T.px(8)))
 
         self.grid_box = tk.Frame(self.body, bg=T.BG)
         self.grid_box.pack(fill="both", expand=True, padx=T.px(26), pady=(0, T.px(24)))
@@ -239,11 +311,35 @@ class HomeScreen(BaseScreen):
         dialog = CustomTextDialog(self, self.app)
         return dialog
 
+    def _import_txt(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self, title="导入 TXT 文本",
+            filetypes=[("文本文件", "*.txt *.md *.text"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            text, encoding = textio.read_text_file(path)
+        except textio.TextFileError as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        plan = C.build_custom(text, textio.title_for(path))
+        if not plan:
+            messagebox.showwarning("导入失败", "这个文件里没有可用的文字内容。", parent=self)
+            return
+        self.app.start_practice(plan=plan)
+        self.app.toast(f"已导入 {textio.title_for(path)}（{encoding}，{plan['total']} 字）")
+
+    def _ai_generate(self) -> None:
+        from ..ai_ui import AIDialog
+
+        AIDialog(self, self.app)
+
     # ------------------------------------------------------------ 刷新
     def on_show(self) -> None:
         self.refresh()
 
     def refresh(self) -> None:
+        self._refresh_resume()
         summary = self.app.history.summary()
         daily = self.app.history.daily(1)
         today = daily[-1] if daily else {"n": 0, "avg_cpm": 0.0}
@@ -385,6 +481,8 @@ class CustomTextDialog(tk.Toplevel):
         foot.pack(side="bottom", fill="x", padx=T.px(24), pady=(0, T.px(16)))
         self.count = W.label(foot, "0 字", size=9, color=T.DIM, bg=T.BG)
         self.count.pack(side="left")
+        W.Button(foot, "导入 TXT", command=self._load_txt, kind="ghost", size="sm",
+                 icon="▤", bg=T.BG).pack(side="left", padx=(T.px(10), 0))
         W.Button(foot, "开始练习", command=self._start, kind="primary", size="md",
                  icon="▶", bg=T.BG).pack(side="right")
 
@@ -403,6 +501,22 @@ class CustomTextDialog(tk.Toplevel):
     def _update_count(self, _event=None):
         content = self.text.get("1.0", "end").strip()
         self.count.configure(text=f"{len(content)} 字")
+
+    def _load_txt(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="导入 TXT 文本",
+            filetypes=[("文本文件", "*.txt *.md *.text"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            text, _encoding = textio.read_text_file(path)
+        except textio.TextFileError as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", text)
+        self._update_count()
+        self.text.focus_set()
 
     def _start(self):
         raw = self.text.get("1.0", "end").strip()

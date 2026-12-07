@@ -29,6 +29,7 @@ class StatsMixin:
         self.finished = False
         self._last_key_at: float | None = None
         self.intervals: list[float] = []
+        self._carried = 0.0  # 断点续打：上次已累计的练习秒数
 
     # -- 计时 -------------------------------------------------------
     def start(self) -> None:
@@ -51,9 +52,9 @@ class StatsMixin:
     @property
     def elapsed(self) -> float:
         if self._t0 is None:
-            return 0.0
+            return max(0.0, self._carried - self._paused_total)
         end = self._paused_at if self._paused_at is not None else now()
-        return max(0.0, end - self._t0 - self._paused_total)
+        return max(0.0, end - self._t0 - self._paused_total + self._carried)
 
     # -- 统计 -------------------------------------------------------
     @property
@@ -96,6 +97,30 @@ class StatsMixin:
         if avg_gap <= 0:
             return 0.0
         return 60.0 / avg_gap
+
+    # -- 断点续打 ---------------------------------------------------
+    def export_stats(self) -> dict:
+        return {
+            "keystrokes": self.keystrokes,
+            "correct_keystrokes": self.correct_keystrokes,
+            "errors": self.errors,
+            "elapsed": round(self.elapsed, 2),
+            "paused": self.paused,
+            "finished": self.finished,
+        }
+
+    def import_stats(self, data: dict) -> None:
+        data = data if isinstance(data, dict) else {}
+        self.keystrokes = int(data.get("keystrokes") or 0)
+        self.correct_keystrokes = int(data.get("correct_keystrokes") or 0)
+        self.errors = int(data.get("errors") or 0)
+        self._carried = max(0.0, float(data.get("elapsed") or 0.0))
+        self._t0 = None
+        self._paused_at = None
+        self._paused_total = 0.0
+        self._last_key_at = None
+        self.intervals = []
+        self.finished = False
 
     def snapshot(self) -> dict:
         return {
@@ -253,6 +278,41 @@ class EnglishSession(StatsMixin):
         res.index = self.pos
         return res
 
+    # -- 断点续打 ---------------------------------------------------
+    def export_state(self) -> dict:
+        data = self.export_stats()
+        data.update({
+            "kind": "en",
+            "strict": self.strict,
+            "pos": self.pos,
+            "ok_count": self.ok_count,
+            "bad_count": self.bad_count,
+            "states": bytes(self.states).hex(),
+        })
+        return data
+
+    def import_state(self, state: dict) -> bool:
+        if not isinstance(state, dict):
+            return False
+        self.strict = bool(state.get("strict", self.strict))
+        self.import_stats(state)
+        raw = state.get("states") or ""
+        try:
+            states = list(bytes.fromhex(str(raw)))
+        except ValueError:
+            states = []
+        if len(states) == len(self.text):
+            allowed = {PENDING, OK, BAD}
+            self.states = [st if st in allowed else PENDING for st in states]
+        else:
+            self.states = [PENDING] * len(self.text)
+        self.pos = max(0, min(int(state.get("pos") or 0), len(self.text)))
+        self.ok_count = int(state.get("ok_count") or 0)
+        self.bad_count = int(state.get("bad_count") or 0)
+        self.bad_index = None
+        self._advance_newlines()
+        return True
+
     def skip_char(self) -> KeyResult:
         """跳过当前字符（输入法无法输入的字符等）。"""
         self._advance_newlines()
@@ -361,6 +421,29 @@ class ChineseSession(StatsMixin):
                 self.completed_chars = self.total_chars
                 res.finished = True
         return res
+
+    # -- 断点续打 ---------------------------------------------------
+    def export_state(self) -> dict:
+        data = self.export_stats()
+        data.update({
+            "kind": "cn",
+            "line_index": self.line_index,
+            "buf": self.buf,
+            "completed_chars": self.completed_chars,
+        })
+        return data
+
+    def import_state(self, state: dict) -> bool:
+        if not isinstance(state, dict):
+            return False
+        self.import_stats(state)
+        self.line_index = max(0, min(int(state.get("line_index") or 0), len(self.lines)))
+        self.buf = str(state.get("buf") or "")[:200]
+        if self.line_index >= len(self.lines):
+            self.line_index = max(0, len(self.lines) - 1)
+        self.completed_chars = sum(len(ln) for ln in self.lines[:self.line_index])
+        self.finished = False
+        return True
 
     def skip_line(self) -> KeyResult:
         """跳过当前行（不计入正确字符）。"""

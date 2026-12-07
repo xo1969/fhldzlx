@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import tkinter as tk
+import time
 from tkinter import font as tkfont
 from tkinter import ttk
 
 from .. import content as C
 from .. import engine as E
+from .. import layout as L
 from .. import theme as T
 from .. import widgets as W
+from ..layout import INDENT as L_INDENT
 from .base import BaseScreen
 
 HINT_EN = "直接敲键盘开始，打错可以退格。Tab 重开 · Esc 返回"
@@ -78,6 +81,8 @@ class TextSurface(tk.Frame):
         scaled = max(10, int(round(size * T.get_scale())))
         self.text.configure(font=(family, scaled), spacing2=T.px(8 if not cn else 14))
         self.text.tag_configure("pend", foreground=T.TEXT, background=T.CARD)
+        self.text.tag_configure("indent", foreground=T.DIM, background=T.CARD)
+        self.text.tag_configure("para_indent", lmargin1=T.px(62), lmargin2=0)
         self.text.tag_configure("ok", foreground="#6d779c", background=T.CARD)
         self.text.tag_configure("bad", foreground="#ffd9dd", background="#571a26",
                                 underline=True)
@@ -85,8 +90,8 @@ class TextSurface(tk.Frame):
                                 background=T.mix(T.CARD, T.ORANGE, 0.55))
         self.text.tag_configure("cur_bad", foreground="#ffe3e6",
                                 background=T.mix(T.CARD, T.RED, 0.55))
-        # 标签优先级：cur_bad > cur > bad > ok > pend
-        for tag in ("pend", "ok", "bad", "cur", "cur_bad"):
+        # 标签优先级：cur_bad > cur > bad > ok > indent > pend
+        for tag in ("pend", "indent", "ok", "bad", "cur", "cur_bad"):
             self.text.tag_raise(tag)
 
     # -- 索引 -------------------------------------------------------
@@ -109,6 +114,16 @@ class TextSurface(tk.Frame):
         self.text.tag_remove("ok", self._idx(index), self._idx(index + 1))
         if tag != "pend":
             self.text.tag_add(tag, self._idx(index), self._idx(index + 1))
+
+    def mark_range(self, start: int, end: int, tag: str = "ok", clear: bool = True) -> None:
+        """给一段字符上色（用于恢复进度时批量标记）。"""
+        if end <= start:
+            return
+        a, b = self._idx(start), self._idx(end)
+        if clear:
+            for name in ("pend", "ok", "bad"):
+                self.text.tag_remove(name, a, b)
+        self.text.tag_add(tag, a, b)
 
     def clear_marks(self, start: int, end: int) -> None:
         for tag in ("ok", "bad", "cur_bad", "pend"):
@@ -250,6 +265,9 @@ class PracticeScreen(BaseScreen):
         self._guard = False
         self._tick_id = None
         self._last_saved = None
+        self._dirty = False
+        self._last_save_at = 0.0
+        self._indents: list[int] = []
         self._line_starts: list[int] = []
         self._build()
 
@@ -414,39 +432,57 @@ class PracticeScreen(BaseScreen):
         self._start_tick()
 
     def on_hide(self) -> None:
+        self.save_progress(force=True)
         self._stop_tick()
 
-    def load_plan(self, plan: dict) -> None:
+    def load_plan(self, plan: dict, state: dict | None = None) -> None:
         self.plan = plan
         self.mode = plan.get("engine", "en")
         self.paused = False
         self._finished = False
         self._guard = False
+        self._dirty = False
+        self._last_save_at = time.monotonic()
         self.overlay.place_forget()
         strict = bool(self.app.settings.get("strict_mode", True))
         cn = self.mode == "cn"
         self.surface.set_font(int(self.app.settings.target_font_size), cn)
         self.title_label.configure(text=plan.get("title", "练习"))
+        self._indents = []
         if cn:
             self._set_cn_entry_font(str(self.app.settings.get("practice_font") or ""))
-            self.session = E.ChineseSession(plan.get("lines") or [])
-            content = "\n".join(self.session.lines)
-            self.surface.set_text(content)
-            self._line_starts = []
-            total = 0
-            for line in self.session.lines:
-                self._line_starts.append(total)
-                total += len(line) + 1
+            if state is None:
+                plan = self._fit_cn_plan(plan)
+                self.plan = plan
+            lines = [ln for ln in (plan.get("lines") or []) if ln]
+            self.session = E.ChineseSession(lines)
+            gaps = [int(g) for g in (plan.get("gaps") or []) if 0 <= int(g) < len(lines) - 1]
+            self._indents = [int(x) for x in (plan.get("indents") or [])
+                             if 0 <= int(x) < len(lines)]
+            display, starts = self._cn_display(lines, gaps)
+            self.surface.set_text(display)
+            self._line_starts = starts
+            for line_idx in self._indents:
+                if line_idx >= len(starts):
+                    continue
+                start = starts[line_idx]
+                self.surface.text.tag_add(
+                    "para_indent", f"1.0+{start}c",
+                    f"1.0+{start + len(lines[line_idx])}c")
             self._render_cn_line(0, 0, 0)
+            content = display
         else:
             self.session = E.EnglishSession(plan.get("text") or "", strict=strict)
-            self.surface.set_text(self.session.text)
+            content = self.session.text
+            self.surface.set_text(content)
             self.surface.set_cursor(0)
             self.keyboard.set_target_char(self.session.text[:1])
         self.mode_pill_text(cn)
         self.line_label.configure(text="")
         self.hint_label.configure(text=HINT_CN if cn else HINT_EN)
         self.progress.set(0.0)
+        if state:
+            self._restore_state(state)
         self._update_stats()
         self._show_keyboard(not cn and self.keyboard_visible)
         if cn:
@@ -458,6 +494,111 @@ class PracticeScreen(BaseScreen):
             self.surface.show_bar(True)
         self._focus_input()
         self._start_tick()
+
+    def _fit_cn_plan(self, plan: dict) -> dict:
+        """按当前窗口宽度重排中文长文，避免显示时被 Text 的软换行二次折断。"""
+        raw = str(plan.get("raw_text") or "")
+        if not raw.strip():
+            return plan
+        try:
+            self.surface.text.update_idletasks()
+        except tk.TclError:
+            pass
+        width = self.surface.text.winfo_width()
+        if width < T.px(560):
+            try:
+                root_w = self.winfo_toplevel().winfo_width()
+            except tk.TclError:
+                root_w = 0
+            if root_w < T.px(800):
+                root_w = T.px(1220)
+            width = max(T.px(560), root_w - T.px(300))
+        size = int(round(int(self.app.settings.target_font_size) * T.get_scale()))
+        try:
+            face = tkfont.Font(family=T.FONT_CN, size=max(10, size))
+            # 可用像素宽：文本区宽 - 左右内边距 - 滚动条/边框 - 段首缩进余量
+            usable = max(T.px(320), width - T.px(60) - T.px(16) - T.px(6))
+            lo, hi = 8, 64
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if face.measure("汉" * mid) <= usable:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            max_len = max(10, lo)
+        except tk.TclError:
+            max_len = max(12, min(64, int((width - T.px(96)) / max(8, size))))
+        layout = L.layout_article_limited(raw, max_len=max_len, limit_chars=1000,
+                                          indent=False)
+        lines = [ln for ln in layout["lines"] if ln.strip()]
+        if not lines:
+            return plan
+        fitted = dict(plan)
+        fitted["lines"] = lines
+        fitted["gaps"] = [g for g in layout["gaps"] if 0 <= g < len(lines) - 1]
+        fitted["indents"] = [i for i in layout["indents"] if 0 <= i < len(lines)]
+        fitted["total"] = sum(len(ln) for ln in lines)
+        return fitted
+
+    def _cn_display(self, lines: list[str], gaps: list[int]) -> tuple[str, list[int]]:
+        """把正文行拼成显示文本：段间空一行；段首缩进用 Text 的 lmargin 标签实现。"""
+        gap_set = set(gaps)
+        parts: list[str] = []
+        starts: list[int] = []
+        offset = 0
+        for i, line in enumerate(lines):
+            starts.append(offset)
+            chunk = line
+            if i in gap_set and i < len(lines) - 1:
+                chunk += "\n"
+            parts.append(chunk)
+            offset += len(chunk) + 1
+        return "\n".join(parts), starts
+
+    def _restore_state(self, state: dict) -> None:
+        """把上次保存的进度恢复到当前会话与界面。"""
+        s = self.session
+        if s is None:
+            return
+        s.import_state(state)
+        if self.mode == "cn":
+            for line_idx in range(min(s.line_index, len(s.lines))):
+                start = self._line_starts[line_idx]
+                self.surface.mark_range(start, start + len(s.lines[line_idx]), "ok",
+                                        clear=False)
+            matched, typed = s.matched, len(s.buf)
+            self._render_cn_line(s.line_index, matched, typed)
+            if s.buf:
+                self._guard = True
+                self.cn_entry_var.set(s.buf)
+                self._guard = False
+                self.cn_entry.icursor("end")
+            self.surface.follow(self._line_starts[s.line_index])
+            self.after(20, self._place_cn_caret)
+        else:
+            for i, st in enumerate(s.states):
+                if st == E.OK:
+                    self.surface.mark_range(i, i + 1, "ok", clear=False)
+                elif st == E.BAD:
+                    self.surface.mark_range(i, i + 1, "bad", clear=False)
+            self.surface.set_cursor(s.pos, animate=False)
+            self.surface.follow(s.pos)
+            self.keyboard.set_target_char(s.text[s.pos] if s.pos < len(s.text) else "")
+        self._update_stats()
+
+    # ------------------------------------------------------------ 断点保存
+    def save_progress(self, force: bool = False) -> bool:
+        if self._finished or not self.plan or self.session is None:
+            return False
+        if self.session.done_chars <= 0:
+            return False
+        if not force and time.monotonic() - self._last_save_at < 1.5:
+            return False
+        ok = self.app.resume.save(self.plan, self.session.export_state())
+        if ok:
+            self._last_save_at = time.monotonic()
+            self._dirty = False
+        return ok
 
     def mode_pill_text(self, cn: bool) -> None:
         # Pill 是画布，改文字直接重建
@@ -537,6 +678,7 @@ class PracticeScreen(BaseScreen):
                                           if session.pos < len(session.text) else "")
         if self.app.settings.get("sound_enabled", True) and res.kind == "ok":
             self.app.sounds.play("click")
+        self._dirty = True
         self._update_stats()
         if res.finished or session.finished:
             self._finish()
@@ -592,6 +734,8 @@ class PracticeScreen(BaseScreen):
         if self.paused:
             return
         text = self.cn_entry_var.get()
+        if text:
+            self._dirty = True
         try:
             self.cn_entry.icursor("end")
         except tk.TclError:
@@ -655,6 +799,7 @@ class PracticeScreen(BaseScreen):
         if not self.session or self.mode != "cn":
             return
         res = self.session.skip_line()
+        self._dirty = True
         old = res.line - 1 if not res.finished else len(self.session.lines) - 1
         if 0 <= old < len(self.session.lines):
             self._render_cn_line(old, len(self.session.lines[old]),
@@ -712,8 +857,11 @@ class PracticeScreen(BaseScreen):
         self._tick_id = None
         if not self.winfo_exists():
             return
-        if self.session and not self.session.finished and not self.paused:
-            self._update_stats()
+        if self.session and not self.session.finished:
+            if not self.paused:
+                self._update_stats()
+                if self._dirty:
+                    self.save_progress()
         self._tick_id = self.after(120, self._tick)
 
     # ------------------------------------------------------------ 控制
@@ -743,6 +891,7 @@ class PracticeScreen(BaseScreen):
         if not self.plan:
             self.app.show("home")
             return
+        self.app.resume.clear()
         lesson_id = self.plan.get("lesson_id")
         if lesson_id and lesson_id != "custom" and C.get_lesson(lesson_id):
             self.app.start_practice(lesson_id=lesson_id, category=self.plan.get("mode"))
@@ -768,6 +917,7 @@ class PracticeScreen(BaseScreen):
         s = self.session
         s.pause()
         s.finished = True
+        self.app.resume.clear()
         cn = self.mode == "cn"
         mode = "cn" if cn else (self.plan.get("mode") or "en")
         unit = "字/分" if cn else "WPM"

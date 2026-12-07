@@ -16,6 +16,7 @@ from .screens.home import HomeScreen
 from .screens.practice import PracticeScreen
 from .screens.settings import SettingsScreen
 from .screens.stats import StatsScreen
+from .session import ResumeStore
 
 NAV = [("home", "首页", "⌂"), ("stats", "统计", "▤"), ("settings", "设置", "⚙")]
 
@@ -100,6 +101,7 @@ class App:
         T.init(root, float(self.settings.get("ui_scale", 1.0)))
         T.setup_ttk(root)
         self.history = History(CFG.user_dir() / "history.db")
+        self.resume = ResumeStore()
         self.sounds = audio.SoundBank(float(self.settings.get("sound_volume", 0.45)))
         self.player = audio.MusicPlayer(self.settings, on_change=self._on_music_change)
         self.player.set_volume(float(self.settings.get("music_volume", 0.45)), persist=False)
@@ -252,7 +254,9 @@ class App:
 
     # ------------------------------------------------------------ 练习
     def start_practice(self, lesson_id: str | None = None, plan: dict | None = None,
-                       category: str | None = None) -> None:
+                       category: str | None = None, state: dict | None = None) -> None:
+        if state is None:
+            self.resume.clear()
         if plan is None:
             lesson = None
             if lesson_id:
@@ -269,7 +273,21 @@ class App:
             self.toast("这门课程的语料还没准备好")
             return
         self.show("practice")
-        self.screens["practice"].load_plan(plan)
+        self.screens["practice"].load_plan(plan, state=state)
+
+    def resume_practice(self) -> bool:
+        """恢复上次没打完的练习。"""
+        payload = self.resume.load()
+        if not payload:
+            self.resume.clear()
+            self.toast("没有可以恢复的练习进度")
+            return False
+        plan = payload.get("plan") or {}
+        state = payload.get("state") or {}
+        self.start_practice(plan=plan, state=state)
+        ratio = float((payload.get("progress") or {}).get("ratio", 0.0)) * 100
+        self.toast(f"已恢复上次进度（完成 {ratio:.0f}%）")
+        return True
 
     def random_practice(self, category: str | None = None) -> None:
         self.start_practice(category=category or str(self.settings.get("last_category", "en")))
@@ -374,6 +392,12 @@ class App:
         self.apply_ui_scale(T.get_scale() + delta)
 
     def close(self) -> None:
+        try:
+            practice = self.screens.get("practice")
+            if practice is not None:
+                practice.save_progress(force=True)
+        except Exception:
+            pass
         try:
             state = self.root.state()
             self.settings["window_state"] = "zoomed" if state == "zoomed" else "normal"

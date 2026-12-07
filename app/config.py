@@ -9,7 +9,7 @@ from pathlib import Path
 APP_NAME = "风火轮打字"
 APP_EN = "Firewheel"
 DATA_DIR = "FirewheelTyping"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TAGLINE = "风火轮转，键指生花"
 
 # ---------------------------------------------------------------- 路径
@@ -64,6 +64,10 @@ DEFAULT_SETTINGS: dict = {
     "caret_style": "bar",       # 打字光标：bar 竖线 / block 方框 / underline 下划线
     "caret_smooth": True,       # 光标平滑移动
     "practice_font": "",        # 练习字体族；空 = 默认（英文等宽 / 中文雅黑）
+    "ai_provider": "deepseek",  # deepseek | openai | custom
+    "ai_base_url": "https://api.deepseek.com",
+    "ai_model": "deepseek-chat",
+    "ai_api_key": "",           # 只保存在本机 settings.json
     "music_volume": 0.45,
     "music_enabled": True,      # 首次进入练习自动播放
     "music_loop_mode": "list",  # list | one | shuffle

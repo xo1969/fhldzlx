@@ -9,6 +9,7 @@ import random
 import re
 
 from .config import LENGTH_PRESETS
+from .layout import layout_article, layout_article_limited
 
 try:  # 语料可能尚未生成：用兜底数据保证程序可运行
     from . import content_data as D
@@ -337,10 +338,13 @@ def _cn_poem_lines(items: list[str], target: int) -> list[str]:
     return lines
 
 
-def _cn_article_lines(items: list[str], target: int) -> list[str]:
+def _cn_article_blocks(items: list[str], target: int) -> tuple[list[str], list[int], list[int]]:
+    """文章类：按段落排版，返回 (行, 段间空行位置, 段首缩进行号)。"""
     pool = list(items)
     random.shuffle(pool)
     lines: list[str] = []
+    gaps: list[int] = []
+    indents: list[int] = []
     total = 0
     i = 0
     guard = 0
@@ -354,12 +358,18 @@ def _cn_article_lines(items: list[str], target: int) -> list[str]:
             break
         article = pool[i]
         i += 1
-        for line in split_chinese_lines(article, 36):
-            lines.append(line)
-            total += len(line)
+        block = layout_article(article, max_len=30, indent=True)
+        base = len(lines)
+        for line in block["lines"]:
             if total >= target:
                 break
-    return lines
+            lines.append(line)
+            total += len(line)
+        indents.extend(base + idx for idx in block["indents"] if base + idx < len(lines))
+        gaps.extend(base + idx for idx in block["gaps"] if base + idx < len(lines) - 1)
+        if total < target and lines:
+            gaps.append(len(lines) - 1)  # 篇与篇之间也留一行
+    return lines, gaps, indents
 
 
 def build_practice(lesson: dict, length: str = "medium", seed: int | None = None) -> dict:
@@ -374,6 +384,8 @@ def build_practice(lesson: dict, length: str = "medium", seed: int | None = None
 
     if engine == "cn":
         target = preset["cn"]
+        gaps: list[int] = []
+        indents: list[int] = []
         if kind == "char":
             lines = _cn_char_lines(items, target)
         elif kind == "phrase":
@@ -381,14 +393,18 @@ def build_practice(lesson: dict, length: str = "medium", seed: int | None = None
         elif kind == "poem":
             lines = _cn_poem_lines(items, target)
         elif kind == "article":
-            lines = _cn_article_lines(items, target)
+            lines, gaps, indents = _cn_article_blocks(items, target)
         else:
             lines = _cn_sentence_lines(items, target)
         lines = [ln for ln in lines if ln.strip()][:60]
         if not lines and items:
             lines = [items[0]]
+        gaps = [g for g in gaps if 0 <= g < len(lines) - 1]
+        indents = [x for x in indents if 0 <= x < len(lines)]
+        raw_text = "\n\n".join(str(i) for i in items)[:8000] if kind == "article" else ""
         return {"engine": "cn", "mode": category, "title": lesson["title"],
-                "lesson_id": lesson["id"], "lines": lines,
+                "lesson_id": lesson["id"], "lines": lines, "gaps": gaps,
+                "indents": indents, "raw_text": raw_text,
                 "total": sum(len(ln) for ln in lines)}
 
     target = preset["en"]
@@ -417,11 +433,16 @@ def build_custom(raw: str, title: str = "自定义文本") -> dict | None:
     if not raw:
         return None
     if is_chinese(raw):
-        lines = split_chinese_lines(raw, 36)
+        block = layout_article_limited(raw, max_len=28, limit_chars=900, indent=True)
+        lines = block["lines"][:80]
         if not lines:
             return None
+        gaps = [g for g in block["gaps"] if 0 <= g < len(lines) - 1]
+        indents = [x for x in block["indents"] if 0 <= x < len(lines)]
         return {"engine": "cn", "mode": "cn", "title": title, "lesson_id": "custom",
-                "lines": lines[:80], "total": sum(len(ln) for ln in lines[:80])}
+                "lines": lines, "gaps": gaps, "indents": indents,
+                "raw_text": raw[:2000],
+                "total": sum(len(ln) for ln in lines)}
     text = split_english_lines(raw)
     if not text:
         return None

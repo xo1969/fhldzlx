@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox
 
+from .. import ai
 from .. import config as CFG
 from .. import theme as T
 from .. import widgets as W
@@ -41,9 +42,11 @@ class SettingsScreen(BaseScreen):
         self.scroll = W.ScrollFrame(self, bg=T.BG)
         self.scroll.pack(fill="both", expand=True)
         self.body = self.scroll.body
+        self._ai_entries: dict[str, tk.Entry] = {}
         self._build_header()
         self._build_practice()
         self._build_sound()
+        self._build_ai()
         self._build_data()
         self._build_shortcuts()
         self.scroll.attach()
@@ -181,6 +184,117 @@ class SettingsScreen(BaseScreen):
             p, "音乐循环方式", "一首放完接着下一首，或单曲循环",
             lambda row: W.Segmented(row, LOOP_MODES, value=str(s.get("music_loop_mode", "list")),
                                     command=self._set_loop, bg=T.CARD, height=30))
+
+    # ------------------------------------------------------------ AI 出题
+    def _build_ai(self) -> None:
+        p = self._section("AI 出题", "可选：用大模型现场生成练习文本（OpenAI 兼容接口）")
+        s = self.app.settings
+
+        def provider_row(row):
+            options = [(item["id"], item["name"]) for item in ai.PRESETS]
+            current = str(s.get("ai_provider", "deepseek") or "deepseek")
+            return W.Segmented(row, options, value=current,
+                               command=self._set_ai_provider, bg=T.CARD, height=32)
+
+        self._row(p, "服务商", "选预设会同时填好接口地址与模型，选「自定义」可手填", provider_row,
+                  first=True)
+
+        def entry_row(key: str, placeholder: str = "", secret: bool = False):
+            def factory(row):
+                var = tk.StringVar(value=str(s.get(key, "") or ""))
+                entry = tk.Entry(row, textvariable=var, show="•" if secret else "",
+                                 bg=T.PANEL, fg=T.TEXT, relief="flat", bd=0,
+                                 insertbackground=T.ORANGE, font=T.font(9),
+                                 width=26, highlightthickness=1,
+                                 highlightbackground=T.BORDER, highlightcolor=T.ORANGE)
+                self._ai_entries[key] = entry
+                entry.bind("<FocusOut>", lambda _e: self._save_ai_entry(key))
+                entry.bind("<Return>", lambda _e: self._save_ai_entry(key))
+                return entry
+            return factory
+
+        self._row(p, "接口地址", "例如 https://api.deepseek.com 或 https://api.openai.com/v1",
+                  entry_row("ai_base_url", "https://api.deepseek.com"))
+        self._row(p, "模型名", "例如 deepseek-chat、gpt-4o-mini 或本地模型名",
+                  entry_row("ai_model", "deepseek-chat"))
+        self._row(p, "API Key", "只保存在本机 settings.json，请求时直连上面的接口",
+                  entry_row("ai_api_key", secret=True))
+
+        def status_row(row):
+            holder = tk.Frame(row, bg=T.CARD)
+            W.Button(holder, "试连一下", command=self._test_ai, kind="soft", size="sm",
+                     bg=T.CARD).pack(side="right")
+            self.ai_status = W.label(holder, "", size=9, color=T.DIM, bg=T.CARD)
+            self.ai_status.pack(side="left")
+            self._refresh_ai_status()
+            return holder
+
+        self._row(p, "连接状态", "生成失败时会在这里显示原因", status_row)
+
+    def _save_ai_entry(self, key: str) -> None:
+        entry = self._ai_entries.get(key)
+        if entry is None:
+            return
+        try:
+            value = entry.get().strip()
+        except tk.TclError:
+            return
+        self.app.settings[key] = value
+        self.app.settings.save()
+        self._refresh_ai_status()
+
+    def _set_ai_provider(self, value: str) -> None:
+        s = self.app.settings
+        s["ai_provider"] = value
+        preset = ai.preset_for(value)
+        if preset["base"]:
+            s["ai_base_url"] = preset["base"]
+            s["ai_model"] = preset["model"]
+            for key in ("ai_base_url", "ai_model"):
+                entry = self._ai_entries.get(key)
+                if entry is not None:
+                    entry.delete(0, "end")
+                    entry.insert(0, str(s.get(key, "")))
+        s.save()
+        self._refresh_ai_status()
+
+    def _refresh_ai_status(self) -> None:
+        label = getattr(self, "ai_status", None)
+        if label is None:
+            return
+        service = ai.AIService(self.app.settings)
+        if service.configured():
+            label.configure(text=f"已配置 · {service.model}", fg=T.GREEN)
+        elif service.api_key:
+            label.configure(text="还缺接口地址或模型名", fg=T.GOLD)
+        else:
+            label.configure(text="未配置：填写 API Key 后即可使用", fg=T.DIM)
+
+    def _test_ai(self) -> None:
+        service = ai.AIService(self.app.settings)
+        if not service.configured():
+            self._refresh_ai_status()
+            messagebox.showinfo("AI 出题", "请先填写服务商、接口地址、模型名和 API Key。",
+                                parent=self)
+            return
+        label = getattr(self, "ai_status", None)
+
+        def worker():
+            try:
+                service.generate("cn_sentences", "测试连通性", "short", timeout=30)
+                text, color = "连接成功，可以生成练习了", T.GREEN
+            except Exception as exc:  # noqa: BLE001 - 展示给用户
+                text, color = str(exc)[:80], T.RED
+            try:
+                self.after(0, lambda: label and label.configure(text=text, fg=color))
+            except tk.TclError:
+                pass
+
+        import threading
+
+        threading.Thread(target=worker, daemon=True).start()
+        if label is not None:
+            label.configure(text="正在测试连接…", fg=T.MUTED)
 
     def _build_data(self) -> None:
         p = self._section("数据", "练习记录保存在本机，不联网")

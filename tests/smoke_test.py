@@ -100,7 +100,8 @@ def test_content():
                     text = plan["text"]
                 assert len(text) > 20, (lesson["id"], length, len(text))
     custom = content.build_custom("这是一段自定义中文文本。\n第二行内容。")
-    assert custom and custom["engine"] == "cn" and len(custom["lines"]) == 2, custom
+    assert custom and custom["engine"] == "cn" and custom["lines"], custom
+    assert "".join(custom["lines"]).strip() == "这是一段自定义中文文本。第二行内容。", custom
     custom2 = content.build_custom("Hello there. How are you?")
     assert custom2 and custom2["engine"] == "en", custom2
     print("  content ok:", len(content.ALL_LESSONS), "lessons")
@@ -110,6 +111,78 @@ def test_audio_assets():
     click = audio.make_click_wav()
     assert click[:4] == b"RIFF" and len(click) > 1000
     print("  audio wav ok:", len(click), "bytes")
+
+
+def test_textio():
+    import pathlib
+    import tempfile
+    from app import textio
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="flw_txt_"))
+    gbk = folder / "样例.txt"
+    gbk.write_text("第一段内容。\n\n第二段内容。", encoding="gb18030")
+    text, enc = textio.read_text_file(str(gbk))
+    assert "第一段内容" in text and "第二段内容" in text, (text, enc)
+    assert enc in ("gb18030", "gbk"), enc
+    assert textio.title_for(gbk) == "样例"
+    empty = folder / "空.txt"
+    empty.write_text("   ", encoding="utf-8")
+    try:
+        textio.read_text_file(str(empty))
+    except textio.TextFileError:
+        pass
+    else:
+        raise AssertionError("empty file should raise TextFileError")
+    print("  textio ok:", enc)
+
+
+def test_resume_store():
+    import tempfile
+    from pathlib import Path
+    from app.session import ResumeStore
+    path = Path(tempfile.mkdtemp(prefix="flw_resume_")) / "resume.json"
+    store = ResumeStore(path)
+    plan = {"engine": "cn", "mode": "cn", "title": "测试", "lesson_id": "custom",
+            "lines": ["第一行内容。", "第二行内容。"], "gaps": [], "indents": [], "total": 14}
+    state = {"kind": "cn", "line_index": 0, "buf": "第一", "completed_chars": 0,
+             "elapsed": 3.5, "stats": {"keystrokes": 2, "errors": 0}}
+    assert store.save(plan, state)
+    loaded = store.load()
+    assert loaded and loaded["plan"]["lines"] == plan["lines"]
+    assert loaded["state"]["buf"] == "第一"
+    assert loaded["progress"]["done"] == 2, loaded["progress"]
+    assert store.exists()
+    store.clear()
+    assert not store.exists()
+    print("  resume store ok")
+
+
+def test_engine_state():
+    s = engine.EnglishSession("ab\ncd", strict=True)
+    for ch in "ab":
+        s.handle_key(ch)
+    state = s.export_state()
+    s2 = engine.EnglishSession("ab\ncd", strict=True)
+    s2.import_state(state)
+    for ch in "cd":
+        s2.handle_key(ch)
+    assert s2.finished, (s2.pos, s2.done_chars)
+    cn = engine.ChineseSession(["第一行内容。", "第二行内容。"])
+    cn.update_input("第一")
+    cstate = cn.export_state()
+    cn2 = engine.ChineseSession(["第一行内容。", "第二行内容。"])
+    cn2.import_state(cstate)
+    assert cn2.line_index == 0 and cn2.matched == 2, (cn2.line_index, cn2.matched)
+    print("  engine state ok")
+
+
+def test_layout():
+    from app import layout
+    res = layout.layout_article_limited("第一段第一句话。第一段第二句话。\n\n第二段内容。",
+                                        max_len=12, limit_chars=200, indent=False)
+    assert res["lines"], res
+    for line in res["lines"]:
+        assert line and line[0] not in layout._START_FORBIDDEN, line
+    print("  layout ok:", len(res["lines"]), "lines")
 
 
 if __name__ == "__main__":
